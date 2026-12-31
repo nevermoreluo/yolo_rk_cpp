@@ -52,3 +52,6 @@ Thumbs.db
 *.log
 tmp/
 .cache/
+
+# ---- Internal docs (contain private hosts/paths, never publish) ----
+docs/_internal/
