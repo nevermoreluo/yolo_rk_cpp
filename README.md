@@ -9,7 +9,7 @@
 1. 在 RK3588 上通过 NPU（RKNPU2 / `librknnrt`）直接加载并运行官方导出的 RKNN 模型。
 2. 用同一套基类逻辑支持 6 个模型（3 个姿态模型 + 3 个分割模型），子类只实现各自的任务解码与绘制。
 3. 支持图片批处理、标注结果输出、COCO 评测 JSONL、逐图/分阶段耗时拆分，便于部署验证与性能分析。
-4. 提供 Accuracy / Latency 对比报告和复现脚本，明确官方方案与历史自写方案的差异。
+4. 提供 Accuracy / Latency 基准报告和复现脚本，便于选择官方 RKNN 模型与部署验证。
 
 ## 支持模型
 
@@ -42,7 +42,7 @@
 - RKNN / ONNX / PyTorch 模型权重（`models/`、`models_*/`、`*.rknn`、`*.onnx`、`*.pt`）
 - 测试图片、COCO 数据集与标注（`images/`、`datasets/`、`coco_subset/`）
 - 编译产物与实测输出（`build/`、`bin/`、`output/`）
-- 300 张评测的逐图原始预测/耗时（`bench_results/current/`、`bench_results/official/`、`bench_results/timing*/`）
+- 300 张评测的逐图原始预测/耗时（`bench_results/official/`、`bench_results/official_opt/`、`bench_results/timing/`、`bench_results/timing_opt/`）
 - Rockchip RKNPU2 专有文件（`3rdparty/rknn_api.h`、`3rdparty/rknn_lib/`）
 
 **重要**：Rockchip RKNPU2 的头文件与运行库受 Rockchip 许可约束，不能公开分发。请从官方 SDK 自行获取，详见 [`3rdparty/README.md`](3rdparty/README.md)。
@@ -66,12 +66,12 @@
 │   ├── eval_bench.py         预测 JSONL -> COCO AP 评测
 │   ├── timing_stats.py       逐图 timing JSONL -> 分阶段统计表
 │   ├── make_timing_chart.py  生成耗时拆分图
-│   ├── make_charts.py        生成历史方案对比图
+│   ├── make_charts.py        生成官方方案 benchmark 图表
 │   └── legacy/               旧自写稠密输出方案的转换脚本（仅历史参考，当前不支持）
-├── bench_results/            评测指标、汇总 JSON/CSV、对比图和报告
+├── bench_results/            评测指标、汇总 JSON/CSV、图表和报告
 ├── README.md                 本文件
 ├── TIMING_BREAKDOWN.md       官方方案逐阶段耗时报告
-├── BENCHMARK_COMPARISON.md   历史方案 vs 官方方案 benchmark 对比报告
+├── BENCHMARK_COMPARISON.md   官方 RKNN 方案 benchmark 报告（延迟与精度）
 ├── Makefile
 ├── run_all.sh                一次运行全部 6 个模型
 ├── LICENSE                   MIT（仅项目自有代码）
@@ -199,7 +199,7 @@ read_ms, preprocess_ms, npu_ms, output_ms, postprocess_ms, infer_ms, draw_ms, to
 
 ## 官方 RKNN 模型导出
 
-> 说明：早期曾使用自写「单稠密输出 + ONNX 图内缩放」方案，后经 benchmark 证明官方 head 切分导出方案精度和速度都更优，当前代码只支持官方方案；旧脚本归档于 `tools/legacy/`，对比报告见 [`BENCHMARK_COMPARISON.md`](BENCHMARK_COMPARISON.md)。
+> 说明：早期曾使用自写「单稠密输出 + ONNX 图内缩放」方案，已废弃；当前代码只支持 Ultralytics 官方 RKNN 导出方案。旧脚本仅作为历史归档放在 `tools/legacy/`，不参与构建。
 
 ### 1. 准备校准数据集
 
@@ -267,16 +267,16 @@ for name in [
 - **绘制保存**：`draw_ms` 约 23–28 ms/张，`--no-draw` 时为 0。
 - 与初版（浮点输出 + 全图 proto 点积 + 标量 letterbox + 串行）相比，infer 降幅 24–33%，精度 AP 差异在 ±0.003 以内；逐项优化说明与基线对照见 [`TIMING_BREAKDOWN.md`](TIMING_BREAKDOWN.md)。
 
-### 历史 Benchmark 对比
+### 官方方案 Benchmark
 
-[`BENCHMARK_COMPARISON.md`](BENCHMARK_COMPARISON.md) 记录了旧自写稠密方案 vs 官方 RKNN 方案在 COCO val2017 300 张子集上的对比，图表位于 `bench_results/`：
+[`BENCHMARK_COMPARISON.md`](BENCHMARK_COMPARISON.md) 记录了 Ultralytics 官方 RKNN 方案在 COCO val2017 300 张子集上的延迟与精度数据，图表位于 `bench_results/`：
 
-- `latency_comparison.png`：部署耗时与评测模式耗时对比；
+- `latency_comparison.png`：部署延迟与评测模式耗时；
 - `accuracy_pose.png`：pose Keypoint AP/AP50、Person BBox AP/AP50；
 - `accuracy_seg.png`：seg Mask AP/AP50、BBox AP/AP50；
-- `metrics.json` / `fixed_bench.json` / `comparison.csv`：对应数值数据。
+- `metrics.json` / `fixed_bench.json` / `comparison.csv`：对应官方方案数值数据。
 
-核心结论：官方方案 6/6 模型部署更快；pose keypoint AP 从 0.224/0.218/0.261 提升到 0.468/0.460/0.556，seg mask AP 从 0.297/0.308/0.335 提升到 0.337/0.346/0.372。当前仓库只保留官方方案代码，旧模型与改图脚本不再参与构建。
+核心结果（官方方案）：pose keypoint AP 为 0.468 / 0.460 / 0.556（YOLOv8n / YOLO11n / YOLO26n），seg mask AP 为 0.337 / 0.346 / 0.372；单图部署平均延迟 pose 60.18 / 68.60 / 78.55 ms、seg 88.24 / 111.35 / 109.21 ms。当前仓库只保留官方方案代码与数据，旧模型与改图脚本不再参与构建。
 
 ### 复现评测
 
@@ -308,12 +308,12 @@ python3 tools/eval_bench.py \
 # 逐图 timing JSONL 汇总（默认读取 bench_results/timing/<模型>_timings.jsonl）
 python3 tools/timing_stats.py --dir bench_results/timing
 
-# 生成耗时拆分图和对比图（需要 bench_results 下对应 json）
+# 生成耗时拆分图和官方方案 benchmark 图表
 python3 tools/make_timing_chart.py
 python3 tools/make_charts.py
 ```
 
-`tools/make_charts.py` 依赖 `bench_results/metrics.json` 中同时存在 `current` 与 `official` 两组预测结果；当前程序只提供官方方案，因此复现历史对比图需要旧方案模型与预测（已不在当前构建范围内）。
+`tools/make_charts.py` 只读取 `bench_results/metrics.json` 与 `fixed_bench.json` 中的官方方案数据即可重新生成图表，不需要旧方案模型或预测结果。
 
 ## 已知限制
 

@@ -5,7 +5,7 @@ Expected layout (see README "基准测试" section):
     <root>/<kind>/<model>-<task>.jsonl
     <root>/<kind>/<model>-<task>_timings.jsonl
 
-where <kind> is usually "current" or "official", <model> is one of
+where <kind> is usually "official", <model> is one of
 yolov8n/yolo11n/yolo26n, and <task> is pose or seg.
 
 Requires: pycocotools, numpy.
@@ -85,7 +85,7 @@ def parse_args():
     p.add_argument("--kpt", type=Path,
                    default=PROJECT_ROOT / "datasets" / "coco" / "person_keypoints_val2017_subset.json",
                    help="COCO person_keypoints annotation JSON for the evaluated subset")
-    p.add_argument("--kinds", nargs="+", default=["current", "official"],
+    p.add_argument("--kinds", nargs="+", default=["official"],
                    help="prediction subdirectories to evaluate")
     p.add_argument("--out", type=Path, default=None,
                    help="output metrics JSON (default: <root>/metrics.json)")
