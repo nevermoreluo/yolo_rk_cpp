@@ -1,0 +1,56 @@
+{
+  "yolov8n-pose": {
+    "n": 300,
+    "draw_mean": 27.475,
+    "draw_median": 28.249,
+    "draw_p95": 38.446,
+    "total_draw_mean": 84.828,
+    "infer_mean": 46.5,
+    "read_mean": 10.853
+  },
+  "yolo11n-pose": {
+    "n": 300,
+    "draw_mean": 27.922,
+    "draw_median": 28.355,
+    "draw_p95": 39.045,
+    "total_draw_mean": 95.495,
+    "infer_mean": 56.449,
+    "read_mean": 11.123
+  },
+  "yolo26n-pose": {
+    "n": 300,
+    "draw_mean": 24.108,
+    "draw_median": 23.486,
+    "draw_p95": 38.575,
+    "total_draw_mean": 80.004,
+    "infer_mean": 46.458,
+    "read_mean": 9.439
+  },
+  "yolov8n-seg": {
+    "n": 300,
+    "draw_mean": 23.375,
+    "draw_median": 23.851,
+    "draw_p95": 32.252,
+    "total_draw_mean": 105.567,
+    "infer_mean": 73.444,
+    "read_mean": 8.747
+  },
+  "yolo11n-seg": {
+    "n": 300,
+    "draw_mean": 25.698,
+    "draw_median": 26.175,
+    "draw_p95": 35.064,
+    "total_draw_mean": 132.564,
+    "infer_mean": 97.649,
+    "read_mean": 9.217
+  },
+  "yolo26n-seg": {
+    "n": 300,
+    "draw_mean": 26.431,
+    "draw_median": 26.818,
+    "draw_p95": 35.699,
+    "total_draw_mean": 129.798,
+    "infer_mean": 93.957,
+    "read_mean": 9.411
+  }
+}

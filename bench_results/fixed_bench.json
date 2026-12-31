@@ -1,0 +1,19 @@
+{
+  "note": "bus.jpg 640x640, 100 runs, default conf=0.25 iou=0.45 max_det=100, --bench 100 on RK3588 board",
+  "current": {
+    "yolov8n-pose": {"avg_ms": 82.36, "min_ms": 72.19, "max_ms": 85.79},
+    "yolo11n-pose": {"avg_ms": 90.85, "min_ms": 70.25, "max_ms": 95.62},
+    "yolo26n-pose": {"avg_ms": 89.57, "min_ms": 72.81, "max_ms": 95.65},
+    "yolov8n-seg": {"avg_ms": 103.31, "min_ms": 97.16, "max_ms": 106.63},
+    "yolo11n-seg": {"avg_ms": 115.65, "min_ms": 98.39, "max_ms": 121.92},
+    "yolo26n-seg": {"avg_ms": 113.13, "min_ms": 98.22, "max_ms": 117.61}
+  },
+  "official": {
+    "yolov8n-pose": {"avg_ms": 60.18, "min_ms": 57.46, "max_ms": 66.08},
+    "yolo11n-pose": {"avg_ms": 68.60, "min_ms": 63.84, "max_ms": 71.78},
+    "yolo26n-pose": {"avg_ms": 78.55, "min_ms": 64.53, "max_ms": 85.69},
+    "yolov8n-seg": {"avg_ms": 88.24, "min_ms": 82.54, "max_ms": 92.44},
+    "yolo11n-seg": {"avg_ms": 111.35, "min_ms": 106.16, "max_ms": 119.73},
+    "yolo26n-seg": {"avg_ms": 109.21, "min_ms": 102.55, "max_ms": 114.03}
+  }
+}

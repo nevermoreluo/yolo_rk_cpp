@@ -1,0 +1,54 @@
+# ---- Build artifacts ----
+build/
+bin/
+*.o
+*.d
+*.a
+*.so
+*.so.*
+yolo_rk_cpp
+
+# ---- Models, datasets, images and runtime outputs ----
+# Models (RKNN / ONNX / PyTorch) are generated or downloaded, not committed.
+*.rknn
+*.onnx
+*.pt
+models/
+models_*/
+datasets/
+images/
+coco_subset/
+output/
+deploy_tmp/
+
+# ---- Benchmark raw data (charts, metrics and summaries ARE tracked) ----
+bench_results/current/
+bench_results/official/
+bench_results/timing/
+bench_results/timing_draw/
+bench/
+
+# ---- Rockchip RKNPU2 proprietary SDK (not redistributable) ----
+3rdparty/rknn_api.h
+3rdparty/rknn_lib/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# ---- Editors / OS ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# ---- Logs and misc ----
+*.log
+tmp/
+.cache/

@@ -1,0 +1,137 @@
+#pragma once
+
+#include "draw.hpp"
+#include "image.hpp"
+#include "rknn_api.h"
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+constexpr int kNumKeypoints = 17;
+constexpr int kNumMaskCoeffs = 32;
+constexpr int kProtoSize = 160;
+constexpr int kNumCocoClasses = 80;
+
+struct Box {
+  float x1 = 0;
+  float y1 = 0;
+  float x2 = 0;
+  float y2 = 0;
+  float score = 0;
+  int class_id = 0;
+  float width() const { return x2 - x1; }
+  float height() const { return y2 - y1; }
+};
+
+struct Keypoint {
+  float x = 0;
+  float y = 0;
+  float score = 0;
+};
+
+struct Detection {
+  Box box;
+  bool has_pose = false;
+  std::array<Keypoint, kNumKeypoints> kpts{};
+  bool has_mask = false;
+  std::vector<uint8_t> mask;  // original image size, 0 or 255
+  std::array<float, kNumMaskCoeffs> mask_coeff{};
+};
+
+struct PreprocInfo {
+  int input_w = 640;
+  int input_h = 640;
+  int pad_x = 0;
+  int pad_y = 0;
+  float gain_x = 1.0f;
+  float gain_y = 1.0f;
+};
+
+struct Tensor {
+  std::vector<float> data;
+  std::vector<int> dims;
+};
+
+// Timing breakdown of one YoloRKNN::Infer() call (milliseconds).
+// Image file reading and annotated image drawing are measured by main.cpp.
+struct TimingBreakdown {
+  double preprocess_ms = 0.0;   // letterbox resize/pad + rknn_inputs_set
+  double npu_ms = 0.0;          // rknn_run (NPU execution only)
+  double output_ms = 0.0;       // rknn_outputs_get + INT8->float copy
+  double postprocess_ms = 0.0;  // Decode(): box/keypoint/mask + NMS
+  double total_ms = 0.0;        // preprocess + npu + output + postprocess
+};
+
+// Base class for all RKNN YOLO models. It owns:
+//   - RKNN runtime lifecycle (Init/Infer)
+//   - letterbox preprocessing and coordinate mapping back to the original image
+//   - output extraction with rknn_outputs_get(want_float=1)
+//   - shared NMS and box/label drawing
+// Subclasses only implement Decode() for their output layout and DrawExtra()
+// for task-specific overlays (pose skeleton or segmentation mask).
+class YoloRKNN {
+ public:
+  YoloRKNN() = default;
+  virtual ~YoloRKNN();
+
+  YoloRKNN(const YoloRKNN&) = delete;
+  YoloRKNN& operator=(const YoloRKNN&) = delete;
+
+  bool Init(const std::string& model_path, std::string* err = nullptr);
+  bool Infer(const Image& img, std::vector<Detection>& dets, std::string* err = nullptr);
+
+  void Draw(const Image& img, const std::vector<Detection>& dets, Image& out,
+            const std::string& title = "") const;
+
+  void SetConfThreshold(float v) { conf_thresh_ = v; }
+  void SetIouThreshold(float v) { iou_thresh_ = v; }
+  void SetMaxDetections(int n) { max_det_ = n; }
+  void SetLabels(std::vector<std::string> labels) { labels_ = std::move(labels); }
+
+  double LastInferMs() const { return last_infer_ms_; }
+  const TimingBreakdown& LastTimings() const { return last_timings_; }
+  int NumOutputs() const { return n_outputs_; }
+  int InputWidth() const { return input_w_; }
+  int InputHeight() const { return input_h_; }
+  const std::string& Label(int id) const;
+
+  static std::vector<std::string> LoadLabels(const std::string& path);
+
+ protected:
+  virtual bool Decode(const std::vector<Tensor>& outs, const PreprocInfo& pp,
+                      const Image& orig, std::vector<Detection>& dets,
+                      std::string* err) = 0;
+  virtual void DrawExtra(const Image& img, const std::vector<Detection>& dets,
+                         Image& out) const {}
+  virtual std::string DetectionLabel(const Detection& d) const;
+
+  // Shared utilities for subclasses.
+  static void LetterBox(const Image& src, int in_w, int in_h, std::vector<uint8_t>& dst,
+                        PreprocInfo& pp);
+  static float IoU(const Box& a, const Box& b);
+  static void NMS(std::vector<Detection>& dets, float iou_thresh, int max_det);
+  static Box MapBox(float x1, float y1, float x2, float y2, const PreprocInfo& pp,
+                    const Image& orig);
+  static void MapPoint(float& x, float& y, const PreprocInfo& pp, const Image& orig);
+  void Release();
+
+  rknn_context ctx_ = 0;
+  bool initialized_ = false;
+  int input_w_ = 640;
+  int input_h_ = 640;
+  int n_outputs_ = 0;
+  std::vector<uint32_t> output_elems_;
+  std::vector<std::vector<int>> output_dims_;
+  float conf_thresh_ = 0.25f;
+  float iou_thresh_ = 0.45f;
+  int max_det_ = 100;
+  std::vector<std::string> labels_;
+  double last_infer_ms_ = 0.0;
+  TimingBreakdown last_timings_;
+};
+
+std::unique_ptr<YoloRKNN> CreateYoloModel(const std::string& task,
+                                       std::vector<std::string> labels = {});
