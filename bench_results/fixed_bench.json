@@ -30,6 +30,36 @@
       "avg_ms": 109.21,
       "min_ms": 102.55,
       "max_ms": 114.03
+    },
+    "yolov8n-detect": {
+      "avg_ms": 42.26,
+      "min_ms": 34.64,
+      "max_ms": 43.76
+    },
+    "yolo11n-detect": {
+      "avg_ms": 50.86,
+      "min_ms": 42.48,
+      "max_ms": 52.73
+    },
+    "yolo26n-detect": {
+      "avg_ms": 56.49,
+      "min_ms": 48.19,
+      "max_ms": 57.85
+    },
+    "yolov8n-obb": {
+      "avg_ms": 40.18,
+      "min_ms": 31.41,
+      "max_ms": 42.31
+    },
+    "yolo11n-obb": {
+      "avg_ms": 48.75,
+      "min_ms": 43.45,
+      "max_ms": 54.05
+    },
+    "yolo26n-obb": {
+      "avg_ms": 48.02,
+      "min_ms": 42.19,
+      "max_ms": 80.48
     }
   }
 }

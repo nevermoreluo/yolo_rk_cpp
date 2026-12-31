@@ -145,6 +145,31 @@ void DrawRect(Image& img, int x0, int y0, int x1, int y1, Color color, int thick
   }
 }
 
+void DrawRotatedBox(Image& img, float cx, float cy, float w, float h, float angle,
+                    Color color, int thickness) {
+  if (img.Empty()) return;
+  const float c = std::cos(angle);
+  const float s = std::sin(angle);
+  const float hw = w * 0.5f;
+  const float hh = h * 0.5f;
+  const float v1x = hw * c, v1y = hw * s;
+  const float v2x = -hh * s, v2y = hh * c;
+  const float rx = cx + v1x, ry = cy + v1y;
+  const float lx = cx - v1x, ly = cy - v1y;
+  const int x[4] = {static_cast<int>(std::lround(rx + v2x)),
+                    static_cast<int>(std::lround(rx - v2x)),
+                    static_cast<int>(std::lround(lx - v2x)),
+                    static_cast<int>(std::lround(lx + v2x))};
+  const int y[4] = {static_cast<int>(std::lround(ry + v2y)),
+                    static_cast<int>(std::lround(ry - v2y)),
+                    static_cast<int>(std::lround(ly - v2y)),
+                    static_cast<int>(std::lround(ly + v2y))};
+  for (int i = 0; i < 4; ++i) {
+    const int j = (i + 1) % 4;
+    DrawLine(img, x[i], y[i], x[j], y[j], color, thickness);
+  }
+}
+
 void FillCircle(Image& img, int cx, int cy, int radius, Color color) {
   if (img.Empty() || radius <= 0) return;
   for (int y = -radius; y <= radius; ++y) {

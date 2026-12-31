@@ -23,7 +23,7 @@ from pycocotools.cocoeval import COCOeval
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MODELS = ("yolov8n", "yolo11n", "yolo26n")
-TASKS = ("pose", "seg")
+TASKS = ("pose", "seg", "detect")
 
 
 def load_preds(path):
@@ -122,7 +122,7 @@ def main():
                         "bbox_AP75": bb["AP75"],
                         "num_preds": len(preds),
                     }
-                else:
+                elif task == "seg":
                     bb = coco_eval(args.inst, preds, "bbox")
                     sg = coco_eval(args.inst, preds, "segm")
                     rec = {
@@ -133,6 +133,15 @@ def main():
                         "mask_AP": sg["AP"],
                         "mask_AP50": sg["AP50"],
                         "mask_AP75": sg["AP75"],
+                        "num_preds": len(preds),
+                    }
+                else:  # detect
+                    bb = coco_eval(args.inst, preds, "bbox")
+                    rec = {
+                        "timing": tm,
+                        "bbox_AP": bb["AP"],
+                        "bbox_AP50": bb["AP50"],
+                        "bbox_AP75": bb["AP75"],
                         "num_preds": len(preds),
                     }
                 out[kind][key] = rec

@@ -129,6 +129,42 @@ def acc_chart(name, kind, title, subtitle):
     save(img, name)
 
 
+def detect_obb_charts():
+    groups = [f"{m}-detect" for m in MODELS] + [f"{m}-obb" for m in MODELS]
+    # ---- latency ----
+    W, H = 1900, 1040
+    img = Image.new("RGB", (W, H), "white")
+    d = ImageDraw.Draw(img)
+    d.text((40, 22), "RK3588 detect & OBB latency - official RKNN scheme", fill=DARK, font=font(34, True))
+    d.text((40, 68), "Lower is better. Both latency columns measured on 300-image COCO subset; OBB accuracy uses DOTA8 8-image set; INT8 quantized.", fill=GRAY, font=font(20))
+    legend(img, LEGEND, (40, 106))
+    fixed_off = [FIXED["official"][g]["avg_ms"] for g in groups]
+    eval_off = [METRICS["official"][g]["timing"]["mean_ms"] for g in groups]
+    panel(d, (30, 160, 930, 990), "Deployment latency (bus.jpg, 100 runs, conf=.25)",
+          groups, fixed_off, 100.0, fmt="{:.2f}", ylabel="average ms / inference", ticks=4)
+    panel(d, (970, 160, 1870, 990), "Eval-mode latency (detect: 300 COCO imgs; obb: 300 imgs)",
+          groups, eval_off, 100.0, fmt="{:.2f}", ylabel="average ms / image", ticks=4)
+    save(img, "detect_obb_latency.png")
+    # ---- accuracy ----
+    W, H = 1900, 1160
+    img = Image.new("RGB", (W, H), "white")
+    d = ImageDraw.Draw(img)
+    d.text((40, 22), "Detect & OBB accuracy - official RKNN scheme", fill=DARK, font=font(34, True))
+    d.text((40, 68), "Detect: COCO val2017 300-image subset (pycocotools). OBB: DOTA8 8-image mini-set (polygon IoU, 101-point AP).", fill=GRAY, font=font(20))
+    legend(img, LEGEND, (40, 106))
+    panels = [
+        ("Detect BBox AP (AP@[.50:.95])", "detect", "bbox_AP"),
+        ("Detect BBox AP@50", "detect", "bbox_AP50"),
+        ("OBB AP (DOTA8, AP@[.50:.95])", "obb", "obb_AP"),
+        ("OBB AP@50 (DOTA8)", "obb", "obb_AP50"),
+    ]
+    boxes = [(30, 160, 930, 650), (970, 160, 1870, 650), (30, 670, 930, 1130), (970, 670, 1870, 1130)]
+    for (ptitle, kind, key), box in zip(panels, boxes):
+        ov = [METRICS["official"][f"{m}-{kind}"][key] for m in MODELS]
+        panel(d, box, ptitle, MODELS, ov, 1.0, fmt="{:.3f}", ticks=5)
+    save(img, "detect_obb_accuracy.png")
+
+
 if __name__ == "__main__":
     latency_chart()
     acc_chart("accuracy_pose.png", "pose",
@@ -137,3 +173,4 @@ if __name__ == "__main__":
     acc_chart("accuracy_seg.png", "seg",
               "Segmentation accuracy - official RKNN scheme (COCO val2017 300-image subset)",
               "pycocotools COCOeval; 80 COCO classes; mask AP and bbox AP. Higher is better.")
+    detect_obb_charts()

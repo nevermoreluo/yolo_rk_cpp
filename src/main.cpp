@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -23,8 +24,8 @@ void PrintUsage(const char* prog) {
       "  %s --model <model.rknn> [options] <image-or-directory>...\n\n"
       "Options:\n"
       "  --model PATH       RKNN model file (required)\n"
-      "  --task pose|seg    Task type; if omitted, inferred from model filename\n"
-      "  --labels PATH      COCO label list (default: config/coco_labels.txt)\n"
+      "  --task TASK        Task type: pose|seg|detect|obb (inferred from filename if omitted)\n"
+      "  --labels PATH      Label list (default: config/coco_labels.txt; config/dota_labels.txt for obb)\n"
       "  --out DIR          Output directory for annotated JPGs (default: output)\n"
       "  --conf F           Score threshold (default: 0.25)\n"
       "  --iou F            NMS IoU threshold (default: 0.45)\n"
@@ -80,6 +81,10 @@ void PrintDetection(const Detection& d, const YoloRKNN& model) {
     size_t px = 0;
     for (uint8_t v : d.mask) px += (v != 0);
     std::printf(" mask_px=%zu", px);
+  }
+  if (d.has_obb) {
+    std::printf(" obb=[%.1f, %.1f, %.1f, %.1f, %.1fdeg]", d.obb_cx, d.obb_cy, d.obb_w,
+                d.obb_h, d.obb_angle * 180.0f / static_cast<float>(M_PI));
   }
   std::printf("\n");
 }
@@ -188,11 +193,30 @@ int CocoCategoryId(int class_id) {
 void WritePredictionJson(std::ostream& os, const Detection& d, const YoloRKNN& model,
                          const std::string& file_name, int image_id, int img_w, int img_h) {
   const Box& b = d.box;
+  // OBB (DOTA) classes are already 0-based dataset ids; COCO needs the id remap.
+  const int category_id = d.has_obb ? d.box.class_id : CocoCategoryId(d.box.class_id);
   os << "{\"image_id\":" << image_id << ",\"file_name\":\"" << EscapeJson(file_name)
-     << "\",\"category_id\":" << CocoCategoryId(d.box.class_id) << std::fixed
+     << "\",\"category_id\":" << category_id << std::fixed
      << ",\"score\":" << std::setprecision(5) << b.score << ",\"bbox\":["
      << std::setprecision(2) << b.x1 << ',' << b.y1 << ',' << (b.x2 - b.x1) << ','
      << (b.y2 - b.y1) << ']';
+  if (d.has_obb) {
+    const float c = std::cos(d.obb_angle), s = std::sin(d.obb_angle);
+    const float hw = d.obb_w * 0.5f, hh = d.obb_h * 0.5f;
+    const float v1x = hw * c, v1y = hw * s, v2x = -hh * s, v2y = hh * c;
+    const float rx = d.obb_cx + v1x, ry = d.obb_cy + v1y;
+    const float lx = d.obb_cx - v1x, ly = d.obb_cy - v1y;
+    const float px[4] = {rx + v2x, rx - v2x, lx - v2x, lx + v2x};
+    const float py[4] = {ry + v2y, ry - v2y, ly - v2y, ly + v2y};
+    os << ",\"obb\":[" << std::setprecision(2) << d.obb_cx << ',' << d.obb_cy << ','
+       << d.obb_w << ',' << d.obb_h << ',' << std::setprecision(5) << d.obb_angle << ']';
+    os << ",\"polygon\":[";
+    for (int i = 0; i < 4; ++i) {
+      if (i) os << ',';
+      os << '[' << std::setprecision(2) << px[i] << ',' << py[i] << ']';
+    }
+    os << ']';
+  }
   if (d.has_pose) {
     os << ",\"keypoints\":[";
     for (int i = 0; i < kNumKeypoints; ++i) {
@@ -217,6 +241,7 @@ int main(int argc, char** argv) {
   std::string model_path;
   std::string task;
   std::string labels_path = "config/coco_labels.txt";
+  bool labels_set = false;
   std::string out_dir = "output";
   float conf = 0.25f;
   float iou = 0.45f;
@@ -242,6 +267,7 @@ int main(int argc, char** argv) {
       task = Lower(need_value(arg));
     } else if (arg == "--labels") {
       labels_path = need_value(arg);
+      labels_set = true;
     } else if (arg == "--out") {
       out_dir = need_value(arg);
     } else if (arg == "--conf") {
@@ -282,16 +308,18 @@ int main(int argc, char** argv) {
       task = "pose";
     } else if (lower_stem.find("seg") != std::string::npos) {
       task = "seg";
+    } else if (lower_stem.find("obb") != std::string::npos) {
+      task = "obb";
     } else {
-      std::fprintf(stderr, "cannot infer task from model name '%s'; pass --task pose|seg\n",
-                   model_stem.c_str());
-      return 2;
+      task = "detect";
     }
   }
-  if (task != "pose" && task != "seg") {
-    std::fprintf(stderr, "unsupported task '%s' (expected pose or seg)\n", task.c_str());
+  if (task != "pose" && task != "seg" && task != "detect" && task != "obb") {
+    std::fprintf(stderr, "unsupported task '%s' (expected pose, seg, detect or obb)\n",
+                 task.c_str());
     return 2;
   }
+  if (task == "obb" && !labels_set) labels_path = "config/dota_labels.txt";
 
   labels_path = ResolveLabelsPath(labels_path, argv[0]);
   std::vector<std::string> labels = YoloRKNN::LoadLabels(labels_path);

@@ -12,6 +12,8 @@
 
 std::unique_ptr<YoloRKNN> CreatePoseYolo(std::vector<std::string> labels);
 std::unique_ptr<YoloRKNN> CreateSegYolo(std::vector<std::string> labels);
+std::unique_ptr<YoloRKNN> CreateDetectYolo(std::vector<std::string> labels);
+std::unique_ptr<YoloRKNN> CreateObbYolo(std::vector<std::string> labels);
 
 namespace {
 
@@ -249,6 +251,76 @@ void YoloRKNN::MapPoint(float& x, float& y, const PreprocInfo& pp, const Image& 
   y = ClampF((y - pp.pad_y) / pp.gain_y, 0.0f, static_cast<float>(orig.height - 1));
 }
 
+struct RPoint {
+  float x;
+  float y;
+};
+
+std::array<RPoint, 4> ObbCorners(const Detection& d) {
+  const float c = std::cos(d.obb_angle);
+  const float s = std::sin(d.obb_angle);
+  const float hw = d.obb_w * 0.5f;
+  const float hh = d.obb_h * 0.5f;
+  const float v1x = hw * c, v1y = hw * s;
+  const float v2x = -hh * s, v2y = hh * c;
+  const float rx = d.obb_cx + v1x, ry = d.obb_cy + v1y;
+  const float lx = d.obb_cx - v1x, ly = d.obb_cy - v1y;
+  return {{{rx + v2x, ry + v2y}, {rx - v2x, ry - v2y},
+           {lx - v2x, ly - v2y}, {lx + v2x, ly + v2y}}};
+}
+
+std::vector<RPoint> ClipPolygon(const std::vector<RPoint>& subject,
+                                const std::array<RPoint, 4>& clip) {
+  double area = 0.0;
+  for (int i = 0; i < 4; ++i) {
+    const RPoint& a = clip[i];
+    const RPoint& b = clip[(i + 1) % 4];
+    area += static_cast<double>(a.x) * b.y - static_cast<double>(b.x) * a.y;
+  }
+  const float orient = area >= 0.0 ? 1.0f : -1.0f;
+  auto cross_edge = [](const RPoint& a, const RPoint& b, const RPoint& p) {
+    return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+  };
+  auto intersect = [&cross_edge](const RPoint& p, const RPoint& q,
+                                 const RPoint& a, const RPoint& b) {
+    const float fp = cross_edge(a, b, p);
+    const float fq = cross_edge(a, b, q);
+    const float denom = fp - fq;
+    const float t = std::fabs(denom) > 1e-9f ? fp / denom : 0.0f;
+    return RPoint{p.x + t * (q.x - p.x), p.y + t * (q.y - p.y)};
+  };
+  std::vector<RPoint> out = subject;
+  for (int i = 0; i < 4 && !out.empty(); ++i) {
+    const RPoint& a = clip[i];
+    const RPoint& b = clip[(i + 1) % 4];
+    std::vector<RPoint> input = std::move(out);
+    out.clear();
+    for (size_t k = 0; k < input.size(); ++k) {
+      const RPoint& cur = input[k];
+      const RPoint& prev = input[(k + input.size() - 1) % input.size()];
+      const bool cur_in = orient * cross_edge(a, b, cur) >= 0.0f;
+      const bool prev_in = orient * cross_edge(a, b, prev) >= 0.0f;
+      if (cur_in) {
+        if (!prev_in) out.push_back(intersect(prev, cur, a, b));
+        out.push_back(cur);
+      } else if (prev_in) {
+        out.push_back(intersect(prev, cur, a, b));
+      }
+    }
+  }
+  return out;
+}
+
+float PolygonArea(const std::vector<RPoint>& poly) {
+  double area = 0.0;
+  for (size_t i = 0; i < poly.size(); ++i) {
+    const RPoint& a = poly[i];
+    const RPoint& b = poly[(i + 1) % poly.size()];
+    area += static_cast<double>(a.x) * b.y - static_cast<double>(b.x) * a.y;
+  }
+  return static_cast<float>(std::fabs(area) * 0.5);
+}
+
 float YoloRKNN::IoU(const Box& a, const Box& b) {
   const float ix1 = std::max(a.x1, b.x1);
   const float iy1 = std::max(a.y1, b.y1);
@@ -259,6 +331,18 @@ float YoloRKNN::IoU(const Box& a, const Box& b) {
   const float inter = iw * ih;
   const float area_a = std::max(0.0f, a.width()) * std::max(0.0f, a.height());
   const float area_b = std::max(0.0f, b.width()) * std::max(0.0f, b.height());
+  const float uni = area_a + area_b - inter;
+  return uni > 1e-6f ? inter / uni : 0.0f;
+}
+
+float YoloRKNN::RotatedIoU(const Detection& a, const Detection& b) {
+  const auto ca = ObbCorners(a);
+  const auto cb = ObbCorners(b);
+  const std::vector<RPoint> subject(ca.begin(), ca.end());
+  const std::vector<RPoint> inter_poly = ClipPolygon(subject, cb);
+  const float inter = PolygonArea(inter_poly);
+  const float area_a = std::fabs(a.obb_w * a.obb_h);
+  const float area_b = std::fabs(b.obb_w * b.obb_h);
   const float uni = area_a + area_b - inter;
   return uni > 1e-6f ? inter / uni : 0.0f;
 }
@@ -275,7 +359,10 @@ void YoloRKNN::NMS(std::vector<Detection>& dets, float iou_thresh, int max_det) 
     kept.push_back(dets[i]);
     for (size_t j = i + 1; j < dets.size(); ++j) {
       if (removed[j] || dets[j].box.class_id != dets[i].box.class_id) continue;
-      if (IoU(dets[i].box, dets[j].box) > iou_thresh) removed[j] = true;
+      const float iou = (dets[i].has_obb && dets[j].has_obb)
+                            ? RotatedIoU(dets[i], dets[j])
+                            : IoU(dets[i].box, dets[j].box);
+      if (iou > iou_thresh) removed[j] = true;
     }
   }
   dets = std::move(kept);
@@ -381,7 +468,11 @@ void YoloRKNN::Draw(const Image& img, const std::vector<Detection>& dets, Image&
     const int y0 = static_cast<int>(std::lround(d.box.y1));
     const int x1 = static_cast<int>(std::lround(d.box.x2));
     const int y1 = static_cast<int>(std::lround(d.box.y2));
-    DrawRect(out, x0, y0, x1, y1, color, 2);
+    if (d.has_obb) {
+      DrawRotatedBox(out, d.obb_cx, d.obb_cy, d.obb_w, d.obb_h, d.obb_angle, color, 2);
+    } else {
+      DrawRect(out, x0, y0, x1, y1, color, 2);
+    }
     const std::string text = DetectionLabel(d);
     const int th = TextHeight(2);
     DrawLabel(out, x0, std::max(0, y0 - th - 2), text, Color{255, 255, 255}, color, 2, 0.78f);
@@ -396,5 +487,7 @@ std::unique_ptr<YoloRKNN> CreateYoloModel(const std::string& task,
                                           std::vector<std::string> labels) {
   if (task == "pose") return CreatePoseYolo(std::move(labels));
   if (task == "seg") return CreateSegYolo(std::move(labels));
+  if (task == "detect") return CreateDetectYolo(std::move(labels));
+  if (task == "obb") return CreateObbYolo(std::move(labels));
   return nullptr;
 }

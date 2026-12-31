@@ -1,0 +1,21 @@
+# Ultralytics RKNN 量化校准配置示例（DOTA / OBB 15 类）
+# 复制为 datasets/rknn_cal_obb.yaml，把 path 指向存放校准图片的目录。
+path: datasets
+train: images
+val: images
+names:
+  0: plane
+  1: ship
+  2: storage tank
+  3: baseball diamond
+  4: tennis court
+  5: basketball court
+  6: ground track field
+  7: harbor
+  8: bridge
+  9: large vehicle
+  10: small vehicle
+  11: helicopter
+  12: roundabout
+  13: soccer ball field
+  14: swimming pool

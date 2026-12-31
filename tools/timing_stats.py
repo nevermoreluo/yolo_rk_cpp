@@ -7,7 +7,8 @@ Usage:
 import argparse, json, statistics as st
 from pathlib import Path
 
-MODELS = ["yolov8n-pose", "yolo11n-pose", "yolo26n-pose", "yolov8n-seg", "yolo11n-seg", "yolo26n-seg"]
+MODELS = ["yolov8n-pose", "yolo11n-pose", "yolo26n-pose", "yolov8n-seg", "yolo11n-seg", "yolo26n-seg",
+          "yolov8n-detect", "yolo11n-detect", "yolo26n-detect", "yolov8n-obb", "yolo11n-obb", "yolo26n-obb"]
 FIELDS = ["read_ms", "preprocess_ms", "npu_ms", "output_ms", "postprocess_ms", "infer_ms", "draw_ms", "total_ms"]
 KEYS = {"read_ms": "read", "preprocess_ms": "preprocess", "npu_ms": "npu", "output_ms": "output_get",
         "postprocess_ms": "postprocess", "infer_ms": "infer", "draw_ms": "draw", "total_ms": "total"}
@@ -20,14 +21,18 @@ def pct(xs, p):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dir", default="bench_results/timing")
+    ap.add_argument("--dir", action="append", default=None, help="timing JSONL directory (repeatable; default: timing_opt then timing)")
     ap.add_argument("--out-json", default="bench_results/timing_breakdown.json")
     ap.add_argument("--out-csv", default="bench_results/timing_breakdown.csv")
     ap.add_argument("--out-md", default="bench_results/timing_breakdown_table.md")
     a = ap.parse_args()
+    dirs = [Path(d) for d in (a.dir or ["bench_results/timing_opt", "bench_results/timing"])]
     res = {}
     for m in MODELS:
-        p = Path(a.dir) / f"{m}_timings.jsonl"
+        p = next((d / f"{m}_timings.jsonl" for d in dirs if (d / f"{m}_timings.jsonl").is_file()), None)
+        if p is None:
+            print(f"skip {m}: timing JSONL not found in {dirs}")
+            continue
         rows = [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
         r = {"n": len(rows)}
         for f in FIELDS:

@@ -18,6 +18,7 @@ models_*/
 datasets/
 images/
 coco_subset/
+dota8/
 output/
 deploy_tmp/
 
@@ -28,6 +29,8 @@ bench_results/timing/
 bench_results/timing_draw/
 bench_results/official_opt/
 bench_results/timing_opt/
+bench_results/timing_obb/
+bench_results/obb/*.jsonl
 
 bench/
 

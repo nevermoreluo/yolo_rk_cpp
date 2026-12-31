@@ -7,13 +7,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RES = os.path.join(ROOT, "bench_results")
 T = json.load(open(os.path.join(RES, "timing_breakdown.json"), encoding="utf-8"))
 D = json.load(open(os.path.join(RES, "timing_draw.json"), encoding="utf-8"))
-MODELS = ["yolov8n-pose", "yolo11n-pose", "yolo26n-pose", "yolov8n-seg", "yolo11n-seg", "yolo26n-seg"]
+MODELS = ["yolov8n-pose", "yolo11n-pose", "yolo26n-pose", "yolov8n-seg", "yolo11n-seg", "yolo26n-seg",
+          "yolov8n-detect", "yolo11n-detect", "yolo26n-detect", "yolov8n-obb", "yolo11n-obb", "yolo26n-obb"]
 PHASES = [("read", "Image read (stb_image)", (31, 119, 180)),
           ("preprocess", "Preprocess (letterbox + input)", (255, 127, 14)),
           ("npu", "NPU rknn_run", (44, 160, 44)),
           ("output_get", "Output get + cast", (214, 39, 40)),
           ("postprocess", "Postprocess (decode/NMS/mask)", (148, 103, 189))]
-W, H = 2000, 1320
+W, H = 2000, 1660
 img = Image.new("RGB", (W, H), (255, 255, 255))
 d = ImageDraw.Draw(img)
 DARK = (35, 35, 35); GRAY = (110, 110, 110); GRID = (225, 225, 225)
@@ -47,7 +48,7 @@ for key, label, col in PHASES:
 
 # Top panel stacked bars
 px0, px1 = 330, 1700
-py0, py1 = 190, 900
+py0, py1 = 190, 1010
 xmax = 120.0
 for i in range(7):
     v = xmax * i / 6
@@ -73,7 +74,7 @@ for i, m in enumerate(MODELS):
     d.text((px1 + 14, cy - 12), s, fill=DARK, font=f_lab)
 
 # Bottom panel: draw & save
-by0, by1 = 1070, 1250
+by0, by1 = 1150, 1560
 d.text((70, by0 - 48), "Annotation drawing + JPEG save cost (separate 300-image pass with output enabled)", fill=DARK, font=f_lab)
 bx0, bx1 = 330, 1700
 draw_max = 40.0
@@ -86,9 +87,12 @@ for i in range(5):
 d.text(((bx0 + bx1) / 2 - 90, by1 + 30), "Time per image (ms)", fill=GRAY, font=f_sub)
 dcol = (23, 190, 207)
 for i, m in enumerate(MODELS):
-    v = D[m]["draw_mean"]
     cy = by0 + (by1 - by0) * (i + 0.5) / len(MODELS)
     d.text((bx0 - 16 - tw(m, f_lab), cy - 12), m, fill=DARK, font=f_lab)
+    if m not in D:
+        d.text((bx0 + 8, cy - 11), "n/a (draw pass not collected for detect/OBB)", fill=GRAY, font=f_val)
+        continue
+    v = D[m]["draw_mean"]
     x2 = bx0 + (bx1 - bx0) * v / draw_max
     d.rectangle([bx0, cy - 14, x2, cy + 14], fill=dcol)
     s = f"{v:.1f} ms"

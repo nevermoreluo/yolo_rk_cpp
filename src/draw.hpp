@@ -15,6 +15,8 @@ Color ClassColor(int class_id);
 
 void FillRect(Image& img, int x0, int y0, int x1, int y1, Color color, float alpha = 1.0f);
 void DrawRect(Image& img, int x0, int y0, int x1, int y1, Color color, int thickness = 2);
+void DrawRotatedBox(Image& img, float cx, float cy, float w, float h, float angle,
+                    Color color, int thickness = 2);
 void DrawLine(Image& img, int x0, int y0, int x1, int y1, Color color, int thickness = 1);
 void FillCircle(Image& img, int cx, int cy, int radius, Color color);
 

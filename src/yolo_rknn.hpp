@@ -14,6 +14,7 @@ constexpr int kNumKeypoints = 17;
 constexpr int kNumMaskCoeffs = 32;
 constexpr int kProtoSize = 160;
 constexpr int kNumCocoClasses = 80;
+constexpr int kNumObbClasses = 15;
 
 struct Box {
   float x1 = 0;
@@ -39,6 +40,12 @@ struct Detection {
   bool has_mask = false;
   std::vector<uint8_t> mask;  // original image size, 0 or 255
   std::array<float, kNumMaskCoeffs> mask_coeff{};
+  bool has_obb = false;
+  float obb_cx = 0;     // rotated box center/size in original image pixels
+  float obb_cy = 0;
+  float obb_w = 0;
+  float obb_h = 0;
+  float obb_angle = 0;  // radians, Ultralytics xywhr convention
 };
 
 struct PreprocInfo {
@@ -135,6 +142,7 @@ class YoloRKNN {
   static void LetterBox(const Image& src, int in_w, int in_h, std::vector<uint8_t>& dst,
                         PreprocInfo& pp);
   static float IoU(const Box& a, const Box& b);
+  static float RotatedIoU(const Detection& a, const Detection& b);
   static void NMS(std::vector<Detection>& dets, float iou_thresh, int max_det);
   static Box MapBox(float x1, float y1, float x2, float y2, const PreprocInfo& pp,
                     const Image& orig);
@@ -159,5 +167,7 @@ class YoloRKNN {
   TimingBreakdown last_timings_;
 };
 
+// DetectYolo / ObbYolo / PoseYolo / SegYolo are created by task name
+// ("detect" / "obb" / "pose" / "seg").
 std::unique_ptr<YoloRKNN> CreateYoloModel(const std::string& task,
                                        std::vector<std::string> labels = {});
