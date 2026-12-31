@@ -84,29 +84,35 @@
 
 ```text
 YoloRKNN（基类）
-├── Init() / Release()：加载 RKNN、查询输入输出属性
-├── Infer()：计时并串联
-│     图片前置处理（外部完成） -> LetterBox + rknn_inputs_set
-│     -> rknn_run（NPU） -> rknn_outputs_get（反量化） -> Decode()（子类）
+├── Init() / Release()：加载 RKNN、查询输入输出属性与量化参数（zp/scale），
+│     预分配全部输出的原生 INT8 持久缓冲（is_prealloc）
+├── Preprocess()：定点化 LetterBox（8-bit 双线性 + 列映射表，只填 padding）
+├── InferPrepared()：计时并串联
+│     rknn_inputs_set -> rknn_run（NPU）
+│     -> rknn_outputs_get（原生 INT8，want_float=0）-> Decode()（子类）
 │     -> NMS / 坐标反变换（基类）
+├── Infer()：Preprocess + InferPrepared 的串行封装
 ├── Draw() / 通用绘制、坐标映射、TimingBreakdown
 └── 纯虚接口 Decode() / DrawExtra()
-        ├── PoseYolo：官方 9 输出解码（DFL box / 关键点 / cls）
-        └── SegYolo ：官方 10 输出解码（DFL box / cls / coeff / proto mask）
+        ├── PoseYolo：官方 9 输出解码（INT8 logit 预筛 -> DFL box / 关键点 / cls）
+        └── SegYolo ：官方 10 输出解码（INT8 预筛 -> DFL box / cls / coeff，
+                       mask 仅在 box 裁剪区域内做 INT8 proto 点积）
 ```
+
+批处理时主循环将下一帧的读图 + `Preprocess()` 放到 `std::async` 工作线程，与当前帧 NPU 推理重叠（流水线），墙钟比阶段和低约 23–31%。
 
 `YoloRKNN` 记录 `TimingBreakdown`：
 
 | 字段 | 含义 | 代码位置 |
 |---|---|---|
 | `read_ms` | 图片读取/解码 | `LoadImage()`（由 `main` 计时） |
-| `preprocess_ms` | letterbox、HWC->NHWC/uint8 拷贝、`rknn_inputs_set` | `Infer()` 前段 |
+| `preprocess_ms` | 定点化 letterbox、`rknn_inputs_set` | `Preprocess()` + `InferPrepared()` 前段 |
 | `npu_ms` | **NPU 推理耗时** | `rknn_run()` |
-| `output_ms` | 输出反量化取回、拷贝与释放 | `rknn_outputs_get()` + `rknn_outputs_release()` |
-| `postprocess_ms` | **后处理耗时**：decode、NMS、mask 合成 | `Decode()` + 后处理 |
+| `output_ms` | 输出取回到预分配 INT8 缓冲、释放 | `rknn_outputs_get()` + `rknn_outputs_release()` |
+| `postprocess_ms` | **后处理耗时**：INT8 预筛、decode、NMS、mask 合成 | `Decode()` + 后处理 |
 | `draw_ms` | 标注绘制与 JPEG 编码保存 | `Draw()` + `SaveImageJpg()`（`--no-draw` 为 0） |
 | `infer_ms` | `preprocess + npu + output + postprocess` | — |
-| `total_ms` | `read + infer + draw` | — |
+| `total_ms` | `read + infer + draw`（阶段和；流水线墙钟更低） | — |
 
 ## 快速开始
 
@@ -148,7 +154,7 @@ make -j$(nproc)
 # 产物: build/yolo_rk_cpp
 ```
 
-`Makefile` 默认使用 `3rdparty` 下的头文件和 `3rdparty/rknn_lib` 下的 `librknnrt.so`；通过 `RKNN_INCLUDE_DIR` / `RKNN_LIB_DIR` 可覆盖。修改头文件后增量编译依赖已通过 `-MMD -MP` 自动跟踪。
+`Makefile` 默认使用 `3rdparty` 下的头文件和 `3rdparty/rknn_lib` 下的 `librknnrt.so`；通过 `RKNN_INCLUDE_DIR` / `RKNN_LIB_DIR` 可覆盖。默认编译参数为 `-O3 -mcpu=cortex-a76 -std=c++17`（覆盖 `CXXFLAGS` 时需自行保留这些参数）。修改头文件后增量编译依赖已通过 `-MMD -MP` 自动跟踪。
 
 ### 4. 运行
 
@@ -245,20 +251,21 @@ for name in [
 
 完整报告见 [`TIMING_BREAKDOWN.md`](TIMING_BREAKDOWN.md) 和 `bench_results/timing_breakdown.png`。300 张 COCO 子集、`--no-draw` 的平均每图耗时（RK3588，单位 ms）：
 
-| 模型 | read | preprocess | **NPU `rknn_run`** | output | **postprocess** | infer | total |
+| 模型 | read | preprocess | **NPU `rknn_run`** | output | **postprocess** | infer | total（阶段和） |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `yolov8n-pose` | 12.97 | 13.49 | 29.33 | 8.70 | 0.51 | 52.02 | 64.99 |
-| `yolo11n-pose` | 14.04 | 13.35 | 34.74 | 9.57 | 0.56 | 58.23 | 72.27 |
-| `yolo26n-pose` | 19.26 | 14.39 | 40.94 | 5.66 | 0.54 | 61.53 | 80.79 |
-| `yolov8n-seg` | 10.67 | 11.26 | 31.99 | 16.85 | 20.39 | 80.48 | 91.15 |
-| `yolo11n-seg` | 11.06 | 11.89 | 47.08 | 22.57 | 21.01 | 102.55 | 113.61 |
-| `yolo26n-seg` | 11.33 | 12.08 | 46.34 | 19.59 | 21.79 | 99.80 | 111.13 |
+| `yolov8n-pose` | 11.56 | 5.36 | 29.31 | 2.19 | 0.25 | 37.12 | 48.68 |
+| `yolo11n-pose` | 10.94 | 5.29 | 31.54 | 2.28 | 0.26 | 39.37 | 50.31 |
+| `yolo26n-pose` | 10.89 | 5.30 | 39.52 | 1.64 | 0.20 | 46.65 | 57.54 |
+| `yolov8n-seg` | 13.54 | 5.69 | 31.97 | 4.04 | 13.19 | 54.89 | 68.43 |
+| `yolo11n-seg` | 12.75 | 5.61 | 46.28 | 4.23 | 12.81 | 68.92 | 81.67 |
+| `yolo26n-seg` | 11.97 | 5.49 | 45.53 | 3.58 | 12.78 | 67.37 | 79.34 |
 
-- **NPU 处理耗时**：`npu_ms`（`rknn_run()`），pose 约 29–41 ms，seg 约 32–47 ms。
-- **后处理耗时**：`postprocess_ms`（decode/NMS/mask），pose 约 0.5 ms，seg 约 20–22 ms。
-- **图片读取与预处理**：`read_ms`（stb_image JPEG 解码）约 11–19 ms，`preprocess_ms` 约 11–14 ms。
-- **输出取回**：`output_ms` 约 6–23 ms（seg 有 10 个输出，含 proto，开销更高）。
+- **NPU 处理耗时**：`npu_ms`（`rknn_run()`），pose 约 29–40 ms，seg 约 32–46 ms，占推理链路 58–85%，已是绝对瓶颈。
+- **预处理**：定点化 letterbox 后约 5.3–5.7 ms；**图片读取**（stb_image JPEG 解码）约 11–13.5 ms，批处理时由流水线与 NPU 推理重叠（墙钟/图比阶段和低约 23–31%，如 `yolov8n-pose` 实测约 33 ms/图）。
+- **输出取回**：INT8 预分配取回后 pose 约 1.6–2.3 ms，seg 约 3.6–4.2 ms。
+- **后处理**：pose 约 0.2–0.3 ms；seg 约 12.8–13.2 ms（mask 仅按 box 区域做 INT8 proto 点积）。
 - **绘制保存**：`draw_ms` 约 23–28 ms/张，`--no-draw` 时为 0。
+- 与初版（浮点输出 + 全图 proto 点积 + 标量 letterbox + 串行）相比，infer 降幅 24–33%，精度 AP 差异在 ±0.003 以内；逐项优化说明与基线对照见 [`TIMING_BREAKDOWN.md`](TIMING_BREAKDOWN.md)。
 
 ### 历史 Benchmark 对比
 

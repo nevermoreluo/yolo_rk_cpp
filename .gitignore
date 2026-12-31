@@ -26,6 +26,9 @@ bench_results/current/
 bench_results/official/
 bench_results/timing/
 bench_results/timing_draw/
+bench_results/official_opt/
+bench_results/timing_opt/
+
 bench/
 
 # ---- Rockchip RKNPU2 proprietary SDK (not redistributable) ----

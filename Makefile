@@ -2,7 +2,8 @@ CXX ?= g++
 # RKNPU2 headers/runtime are proprietary and not committed; see 3rdparty/README.md.
 RKNN_INCLUDE_DIR ?= 3rdparty
 RKNN_LIB_DIR ?= 3rdparty/rknn_lib
-CXXFLAGS ?= -O2 -std=c++17 -Wall -Wextra -I$(RKNN_INCLUDE_DIR) -MMD -MP
+# RK3588 big cores are Cortex-A76; -mcpu enables NEON auto-vectorization.
+CXXFLAGS ?= -O3 -mcpu=cortex-a76 -std=c++17 -Wall -Wextra -I$(RKNN_INCLUDE_DIR) -MMD -MP
 LDFLAGS ?= -lpthread -ldl
 
 LDLIBS += -L$(RKNN_LIB_DIR) -lrknnrt

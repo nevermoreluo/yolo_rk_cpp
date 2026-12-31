@@ -50,9 +50,25 @@ struct PreprocInfo {
   float gain_y = 1.0f;
 };
 
-struct Tensor {
-  std::vector<float> data;
+// Non-owning view of one native INT8 output tensor (affine asymmetric
+// quantization: float = (data[i] - zp) * scale). Buffers are pre-allocated in
+// Init() and reused across frames, so views stay valid until the next Infer().
+struct TensorView {
+  const int8_t* data = nullptr;
+  size_t size = 0;
   std::vector<int> dims;
+  int32_t zp = 0;
+  float scale = 1.0f;
+
+  float At(size_t i) const { return (static_cast<int32_t>(data[i]) - zp) * scale; }
+};
+
+// Letterboxed input ready for rknn_inputs_set; produced by Preprocess() and
+// consumed by InferPrepared() so the two can run on different threads.
+struct PreparedInput {
+  std::vector<uint8_t> buf;  // input_w * input_h * 3, NHWC RGB uint8
+  PreprocInfo pp;
+  double letterbox_ms = 0.0;
 };
 
 // Timing breakdown of one YoloRKNN::Infer() call (milliseconds).
@@ -60,7 +76,7 @@ struct Tensor {
 struct TimingBreakdown {
   double preprocess_ms = 0.0;   // letterbox resize/pad + rknn_inputs_set
   double npu_ms = 0.0;          // rknn_run (NPU execution only)
-  double output_ms = 0.0;       // rknn_outputs_get + INT8->float copy
+  double output_ms = 0.0;       // rknn_outputs_get into preallocated INT8 buffers
   double postprocess_ms = 0.0;  // Decode(): box/keypoint/mask + NMS
   double total_ms = 0.0;        // preprocess + npu + output + postprocess
 };
@@ -68,7 +84,7 @@ struct TimingBreakdown {
 // Base class for all RKNN YOLO models. It owns:
 //   - RKNN runtime lifecycle (Init/Infer)
 //   - letterbox preprocessing and coordinate mapping back to the original image
-//   - output extraction with rknn_outputs_get(want_float=1)
+//   - output extraction into preallocated native INT8 buffers
 //   - shared NMS and box/label drawing
 // Subclasses only implement Decode() for their output layout and DrawExtra()
 // for task-specific overlays (pose skeleton or segmentation mask).
@@ -81,6 +97,13 @@ class YoloRKNN {
   YoloRKNN& operator=(const YoloRKNN&) = delete;
 
   bool Init(const std::string& model_path, std::string* err = nullptr);
+
+  // Split pipeline stages: Preprocess() is CPU-only and context-free, so the
+  // caller may run it for frame N+1 while InferPrepared() drives the NPU for
+  // frame N. Infer() is the serial convenience wrapper.
+  bool Preprocess(const Image& img, PreparedInput& out, std::string* err = nullptr);
+  bool InferPrepared(const PreparedInput& prep, const Image& orig,
+                     std::vector<Detection>& dets, std::string* err = nullptr);
   bool Infer(const Image& img, std::vector<Detection>& dets, std::string* err = nullptr);
 
   void Draw(const Image& img, const std::vector<Detection>& dets, Image& out,
@@ -101,7 +124,7 @@ class YoloRKNN {
   static std::vector<std::string> LoadLabels(const std::string& path);
 
  protected:
-  virtual bool Decode(const std::vector<Tensor>& outs, const PreprocInfo& pp,
+  virtual bool Decode(const std::vector<TensorView>& outs, const PreprocInfo& pp,
                       const Image& orig, std::vector<Detection>& dets,
                       std::string* err) = 0;
   virtual void DrawExtra(const Image& img, const std::vector<Detection>& dets,
@@ -123,8 +146,11 @@ class YoloRKNN {
   int input_w_ = 640;
   int input_h_ = 640;
   int n_outputs_ = 0;
-  std::vector<uint32_t> output_elems_;
   std::vector<std::vector<int>> output_dims_;
+  std::vector<std::vector<int8_t>> output_bufs_;  // preallocated INT8, reused
+  std::vector<int32_t> output_zps_;
+  std::vector<float> output_scales_;
+  std::vector<rknn_output> output_req_;  // pre-built is_prealloc request
   float conf_thresh_ = 0.25f;
   float iou_thresh_ = 0.45f;
   int max_det_ = 100;

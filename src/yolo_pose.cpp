@@ -22,17 +22,22 @@ inline float Sigmoid(float x) {
   return e / (1.0f + e);
 }
 
-// Distribution-Focal-Loss box head: weighted sum of 16 bins for one side.
-inline float DflSide(const float* data, int side, int hw, int p) {
+inline float Dequant(int8_t v, int32_t zp, float scale) {
+  return (static_cast<int32_t>(v) - zp) * scale;
+}
+
+// Distribution-Focal-Loss box head: weighted sum of 16 bins for one side,
+// dequantizing INT8 logits on the fly.
+inline float DflSide(const int8_t* data, int32_t zp, float scale, int side, int hw, int p) {
   float mx = -1e30f;
   for (int k = 0; k < 16; ++k) {
-    const float v = data[(side * 16 + k) * hw + p];
+    const float v = Dequant(data[(side * 16 + k) * hw + p], zp, scale);
     if (v > mx) mx = v;
   }
   float sum = 0.0f;
   float acc = 0.0f;
   for (int k = 0; k < 16; ++k) {
-    const float e = std::exp(data[(side * 16 + k) * hw + p] - mx);
+    const float e = std::exp(Dequant(data[(side * 16 + k) * hw + p], zp, scale) - mx);
     sum += e;
     acc += e * k;
   }
@@ -45,14 +50,16 @@ inline float DflSide(const float* data, int side, int hw, int p) {
 //   9 outputs = 3 scales (stride 8/16/32) x (box, class, keypoint).
 //   v8/v11: box 64 channels (DFL 16 bins), class 1, keypoint 51.
 //   yolo26: box 4 direct ltrb channels, class 1, keypoint 51.
-// All outputs are NCHW float tensors; boxes and keypoints are decoded and
-// mapped back to the original image here, then NMS is applied.
+// All outputs are native INT8 NCHW tensors; the class channel is thresholded
+// on int8 logits first so box/keypoint channels are only dequantized for
+// surviving anchors. Boxes and keypoints are mapped back to the original
+// image here, then NMS is applied.
 class PoseYolo : public YoloRKNN {
  public:
   explicit PoseYolo(std::vector<std::string> labels) { labels_ = std::move(labels); }
 
  protected:
-  bool Decode(const std::vector<Tensor>& outs, const PreprocInfo& pp, const Image& orig,
+  bool Decode(const std::vector<TensorView>& outs, const PreprocInfo& pp, const Image& orig,
               std::vector<Detection>& dets, std::string* err) override {
     if (outs.size() != 9) {
       if (err) {
@@ -62,9 +69,9 @@ class PoseYolo : public YoloRKNN {
       }
       return false;
     }
-    const Tensor* box_t[3] = {nullptr, nullptr, nullptr};
-    const Tensor* cls_t[3] = {nullptr, nullptr, nullptr};
-    const Tensor* kpt_t[3] = {nullptr, nullptr, nullptr};
+    const TensorView* box_t[3] = {nullptr, nullptr, nullptr};
+    const TensorView* cls_t[3] = {nullptr, nullptr, nullptr};
+    const TensorView* kpt_t[3] = {nullptr, nullptr, nullptr};
     int is_dfl = -1;
     for (const auto& t : outs) {
       if (t.dims.size() != 4) continue;
@@ -90,36 +97,42 @@ class PoseYolo : public YoloRKNN {
     }
     const bool dfl = (is_dfl == 1);
     const int box_ch = dfl ? 64 : 4;
+    // sigmoid(x) >= conf  <=>  x >= log(conf / (1 - conf))
+    const float logit_thr =
+        std::log(conf_thresh_ / (1.0f - conf_thresh_));
     std::vector<Detection> cand;
     cand.reserve(256);
     for (int s = 0; s < 3; ++s) {
       const int H = box_t[s]->dims[2];
       const int W = box_t[s]->dims[3];
       const int hw = H * W;
-      if (box_t[s]->data.size() < static_cast<size_t>(box_ch) * hw ||
-          cls_t[s]->data.size() < static_cast<size_t>(hw) ||
-          kpt_t[s]->data.size() < static_cast<size_t>(51) * hw) {
+      if (box_t[s]->size < static_cast<size_t>(box_ch) * hw ||
+          cls_t[s]->size < static_cast<size_t>(hw) ||
+          kpt_t[s]->size < static_cast<size_t>(51) * hw) {
         if (err) *err = "official pose model: head output size mismatch";
         return false;
       }
       const float stride = static_cast<float>(pp.input_w) / W;
-      const float* bd = box_t[s]->data.data();
-      const float* cd = cls_t[s]->data.data();
-      const float* kd = kpt_t[s]->data.data();
+      const int8_t* bd = box_t[s]->data;
+      const int8_t* cd = cls_t[s]->data;
+      const int8_t* kd = kpt_t[s]->data;
+      const int32_t bzp = box_t[s]->zp, czp = cls_t[s]->zp, kzp = kpt_t[s]->zp;
+      const float bsc = box_t[s]->scale, csc = cls_t[s]->scale, ksc = kpt_t[s]->scale;
       for (int p = 0; p < hw; ++p) {
-        const float score = Sigmoid(cd[p]);
-        if (!(score >= conf_thresh_)) continue;
+        const float logit = Dequant(cd[p], czp, csc);
+        if (!(logit >= logit_thr)) continue;
+        const float score = Sigmoid(logit);
         float l, t, r, b;
         if (dfl) {
-          l = DflSide(bd, 0, hw, p);
-          t = DflSide(bd, 1, hw, p);
-          r = DflSide(bd, 2, hw, p);
-          b = DflSide(bd, 3, hw, p);
+          l = DflSide(bd, bzp, bsc, 0, hw, p);
+          t = DflSide(bd, bzp, bsc, 1, hw, p);
+          r = DflSide(bd, bzp, bsc, 2, hw, p);
+          b = DflSide(bd, bzp, bsc, 3, hw, p);
         } else {
-          l = bd[0 * hw + p];
-          t = bd[1 * hw + p];
-          r = bd[2 * hw + p];
-          b = bd[3 * hw + p];
+          l = Dequant(bd[0 * hw + p], bzp, bsc);
+          t = Dequant(bd[1 * hw + p], bzp, bsc);
+          r = Dequant(bd[2 * hw + p], bzp, bsc);
+          b = Dequant(bd[3 * hw + p], bzp, bsc);
         }
         const float gx = static_cast<float>(p % W) + 0.5f;
         const float gy = static_cast<float>(p / W) + 0.5f;
@@ -130,9 +143,9 @@ class PoseYolo : public YoloRKNN {
         d.box.class_id = 0;
         d.has_pose = true;
         for (int k = 0; k < kNumKeypoints; ++k) {
-          const float raw_x = kd[(3 * k + 0) * hw + p];
-          const float raw_y = kd[(3 * k + 1) * hw + p];
-          const float raw_c = kd[(3 * k + 2) * hw + p];
+          const float raw_x = Dequant(kd[(3 * k + 0) * hw + p], kzp, ksc);
+          const float raw_y = Dequant(kd[(3 * k + 1) * hw + p], kzp, ksc);
+          const float raw_c = Dequant(kd[(3 * k + 2) * hw + p], kzp, ksc);
           float kx, ky;
           if (dfl) {
             kx = (raw_x * 2.0f + (gx - 0.5f)) * stride;

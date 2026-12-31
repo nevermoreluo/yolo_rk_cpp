@@ -21,9 +21,13 @@ inline float ClampF(float v, float lo, float hi) {
   return v < lo ? lo : (v > hi ? hi : v);
 }
 
-inline uint8_t ToU8(float v) {
-  v = ClampF(v, 0.0f, 255.0f);
-  return static_cast<uint8_t>(std::lround(v));
+using Clock = std::chrono::steady_clock;
+inline double MsSince(Clock::time_point a, Clock::time_point b) {
+  return std::chrono::duration<double, std::milli>(b - a).count();
+}
+
+inline void FillRow114(uint8_t* row, int pixels) {
+  std::memset(row, 114, static_cast<size_t>(pixels) * 3);
 }
 
 }  // namespace
@@ -103,8 +107,11 @@ bool YoloRKNN::Init(const std::string& model_path, std::string* err) {
       input_h_ = side;
     }
   }
-  output_elems_.clear();
   output_dims_.clear();
+  output_bufs_.clear();
+  output_zps_.clear();
+  output_scales_.clear();
+  output_req_.clear();
   for (int i = 0; i < n_outputs_; ++i) {
     rknn_tensor_attr out_attr{};
     out_attr.index = static_cast<uint32_t>(i);
@@ -117,19 +124,42 @@ bool YoloRKNN::Init(const std::string& model_path, std::string* err) {
       Release();
       return false;
     }
-    output_elems_.push_back(out_attr.n_elems);
+    if (out_attr.type != RKNN_TENSOR_INT8 ||
+        out_attr.qnt_type != RKNN_TENSOR_QNT_AFFINE_ASYMMETRIC) {
+      if (err) {
+        *err = "output " + std::to_string(i) +
+               " is not affine INT8 (type=" + std::to_string(out_attr.type) +
+               " qnt=" + std::to_string(out_attr.qnt_type) + "); INT8 model required";
+      }
+      Release();
+      return false;
+    }
     std::vector<int> dims;
     for (uint32_t d = 0; d < out_attr.n_dims; ++d) dims.push_back(static_cast<int>(out_attr.dims[d]));
     output_dims_.push_back(std::move(dims));
+    output_zps_.push_back(out_attr.zp);
+    output_scales_.push_back(out_attr.scale);
+    output_bufs_.emplace_back(out_attr.n_elems);
+
+    rknn_output req{};
+    req.want_float = 0;
+    req.is_prealloc = 1;
+    req.index = static_cast<uint32_t>(i);
+    req.buf = output_bufs_.back().data();
+    req.size = out_attr.n_elems;
+    output_req_.push_back(req);
   }
 
   initialized_ = true;
   return true;
 }
 
+// Fixed-point bilinear (8-bit weights) letterbox. Only the padding bands are
+// filled with 114; column source indices/weights are precomputed once per row
+// set, and row pointers are hoisted out of the inner loop.
 void YoloRKNN::LetterBox(const Image& src, int in_w, int in_h, std::vector<uint8_t>& dst,
                          PreprocInfo& pp) {
-  dst.assign(static_cast<size_t>(in_w) * in_h * 3, 114);
+  dst.resize(static_cast<size_t>(in_w) * in_h * 3);
   const float scale = std::min(static_cast<float>(in_w) / src.width,
                                static_cast<float>(in_h) / src.height);
   int new_w = std::max(1, static_cast<int>(std::lround(src.width * scale)));
@@ -146,27 +176,58 @@ void YoloRKNN::LetterBox(const Image& src, int in_w, int in_h, std::vector<uint8
   pp.gain_x = static_cast<float>(new_w) / src.width;
   pp.gain_y = static_cast<float>(new_h) / src.height;
 
-  // Bilinear resize of the RGB image into the letterbox canvas.
+  // Fill padding only: top/bottom bands plus left/right strips.
+  for (int y = 0; y < pad_t; ++y) {
+    FillRow114(&dst[static_cast<size_t>(y) * in_w * 3], in_w);
+  }
+  for (int y = pad_t + new_h; y < in_h; ++y) {
+    FillRow114(&dst[static_cast<size_t>(y) * in_w * 3], in_w);
+  }
+  if (pad_l > 0 || in_w - pad_l - new_w > 0) {
+    for (int y = pad_t; y < pad_t + new_h; ++y) {
+      uint8_t* row = &dst[(static_cast<size_t>(y) * in_w) * 3];
+      FillRow114(row, pad_l);
+      FillRow114(row + static_cast<size_t>(pad_l + new_w) * 3, in_w - pad_l - new_w);
+    }
+  }
+
+  // Column mapping (shared by all rows): src x indices and fixed-point fx.
+  std::vector<int> col_x0(new_w), col_x1(new_w);
+  std::vector<int> col_fx(new_w);
+  for (int x = 0; x < new_w; ++x) {
+    const float sx = (x + 0.5f) * src.width / new_w - 0.5f;
+    const int x0 = ClampI(static_cast<int>(std::floor(sx)), 0, src.width - 1);
+    col_x0[x] = x0;
+    col_x1[x] = ClampI(x0 + 1, 0, src.width - 1);
+    col_fx[x] = ClampI(static_cast<int>(std::lround((sx - x0) * 256.0f)), 0, 256);
+  }
+
   for (int y = 0; y < new_h; ++y) {
     const float sy = (y + 0.5f) * src.height / new_h - 0.5f;
     const int y0 = ClampI(static_cast<int>(std::floor(sy)), 0, src.height - 1);
     const int y1 = ClampI(y0 + 1, 0, src.height - 1);
-    const float fy = ClampF(sy - y0, 0.0f, 1.0f);
+    const int fy = ClampI(static_cast<int>(std::lround((sy - y0) * 256.0f)), 0, 256);
+    const int wfy = 256 - fy;
+    const uint8_t* row0 = &src.data[static_cast<size_t>(y0) * src.width * 3];
+    const uint8_t* row1 = &src.data[static_cast<size_t>(y1) * src.width * 3];
+    uint8_t* out = &dst[(static_cast<size_t>(pad_t + y) * in_w + pad_l) * 3];
     for (int x = 0; x < new_w; ++x) {
-      const float sx = (x + 0.5f) * src.width / new_w - 0.5f;
-      const int x0 = ClampI(static_cast<int>(std::floor(sx)), 0, src.width - 1);
-      const int x1 = ClampI(x0 + 1, 0, src.width - 1);
-      const float fx = ClampF(sx - x0, 0.0f, 1.0f);
-      const uint8_t* p00 = src.Pixel(x0, y0);
-      const uint8_t* p10 = src.Pixel(x1, y0);
-      const uint8_t* p01 = src.Pixel(x0, y1);
-      const uint8_t* p11 = src.Pixel(x1, y1);
-      uint8_t* out = &dst[(static_cast<size_t>(pad_t + y) * in_w + (pad_l + x)) * 3];
-      for (int c = 0; c < 3; ++c) {
-        const float top = p00[c] * (1.0f - fx) + p10[c] * fx;
-        const float bot = p01[c] * (1.0f - fx) + p11[c] * fx;
-        out[c] = ToU8(top * (1.0f - fy) + bot * fy);
-      }
+      const int fx = col_fx[x];
+      const int wfx = 256 - fx;
+      const uint8_t* p00 = row0 + static_cast<size_t>(col_x0[x]) * 3;
+      const uint8_t* p10 = row0 + static_cast<size_t>(col_x1[x]) * 3;
+      const uint8_t* p01 = row1 + static_cast<size_t>(col_x0[x]) * 3;
+      const uint8_t* p11 = row1 + static_cast<size_t>(col_x1[x]) * 3;
+      const int b0 = p00[0] * wfx + p10[0] * fx;
+      const int b1 = p01[0] * wfx + p11[0] * fx;
+      const int g0 = p00[1] * wfx + p10[1] * fx;
+      const int g1 = p01[1] * wfx + p11[1] * fx;
+      const int r0 = p00[2] * wfx + p10[2] * fx;
+      const int r1 = p01[2] * wfx + p11[2] * fx;
+      out[0] = static_cast<uint8_t>((b0 * wfy + b1 * fy + 32768) >> 16);
+      out[1] = static_cast<uint8_t>((g0 * wfy + g1 * fy + 32768) >> 16);
+      out[2] = static_cast<uint8_t>((r0 * wfy + r1 * fy + 32768) >> 16);
+      out += 3;
     }
   }
 }
@@ -220,9 +281,7 @@ void YoloRKNN::NMS(std::vector<Detection>& dets, float iou_thresh, int max_det) 
   dets = std::move(kept);
 }
 
-bool YoloRKNN::Infer(const Image& img, std::vector<Detection>& dets, std::string* err) {
-  dets.clear();
-  last_timings_ = TimingBreakdown{};
+bool YoloRKNN::Preprocess(const Image& img, PreparedInput& out, std::string* err) {
   if (!initialized_) {
     if (err) *err = "model not initialized";
     return false;
@@ -231,21 +290,27 @@ bool YoloRKNN::Infer(const Image& img, std::vector<Detection>& dets, std::string
     if (err) *err = "empty input image";
     return false;
   }
-  using Clock = std::chrono::steady_clock;
-  auto MsSince = [](Clock::time_point a, Clock::time_point b) {
-    return std::chrono::duration<double, std::milli>(b - a).count();
-  };
+  const auto t0 = Clock::now();
+  LetterBox(img, input_w_, input_h_, out.buf, out.pp);
+  out.letterbox_ms = MsSince(t0, Clock::now());
+  return true;
+}
+
+bool YoloRKNN::InferPrepared(const PreparedInput& prep, const Image& orig,
+                             std::vector<Detection>& dets, std::string* err) {
+  dets.clear();
+  last_timings_ = TimingBreakdown{};
+  if (!initialized_) {
+    if (err) *err = "model not initialized";
+    return false;
+  }
 
   const auto t0 = Clock::now();
-  std::vector<uint8_t> input_buf;
-  PreprocInfo pp;
-  LetterBox(img, input_w_, input_h_, input_buf, pp);
-
   rknn_input inputs[1];
   std::memset(inputs, 0, sizeof(inputs));
   inputs[0].index = 0;
-  inputs[0].buf = input_buf.data();
-  inputs[0].size = static_cast<uint32_t>(input_buf.size());
+  inputs[0].buf = const_cast<uint8_t*>(prep.buf.data());
+  inputs[0].size = static_cast<uint32_t>(prep.buf.size());
   inputs[0].type = RKNN_TENSOR_UINT8;
   inputs[0].fmt = RKNN_TENSOR_NHWC;
   inputs[0].pass_through = 0;
@@ -263,40 +328,40 @@ bool YoloRKNN::Infer(const Image& img, std::vector<Detection>& dets, std::string
   }
   const auto t_npu = Clock::now();
 
-  std::vector<rknn_output> outputs(n_outputs_);
-  std::memset(outputs.data(), 0, sizeof(rknn_output) * n_outputs_);
-  for (int i = 0; i < n_outputs_; ++i) {
-    outputs[i].index = static_cast<uint32_t>(i);
-    outputs[i].want_float = 1;
-    outputs[i].is_prealloc = 0;
-  }
-  ret = rknn_outputs_get(ctx_, n_outputs_, outputs.data(), nullptr);
+  ret = rknn_outputs_get(ctx_, n_outputs_, output_req_.data(), nullptr);
   if (ret != RKNN_SUCC) {
     if (err) *err = "rknn_outputs_get failed ret=" + std::to_string(ret);
     return false;
   }
-  std::vector<Tensor> tensors(n_outputs_);
-  for (int i = 0; i < n_outputs_; ++i) {
-    const size_t count = output_elems_[i];
-    tensors[i].data.resize(count);
-    if (i < static_cast<int>(output_dims_.size())) tensors[i].dims = output_dims_[i];
-    if (count > 0 && outputs[i].buf != nullptr) {
-      std::memcpy(tensors[i].data.data(), outputs[i].buf, count * sizeof(float));
-    }
-  }
-  rknn_outputs_release(ctx_, n_outputs_, outputs.data());
+  rknn_outputs_release(ctx_, n_outputs_, output_req_.data());
   const auto t_out = Clock::now();
 
-  if (!Decode(tensors, pp, img, dets, err)) return false;
+  std::vector<TensorView> tensors(n_outputs_);
+  for (int i = 0; i < n_outputs_; ++i) {
+    tensors[i].data = output_bufs_[i].data();
+    tensors[i].size = output_bufs_[i].size();
+    tensors[i].dims = output_dims_[i];
+    tensors[i].zp = output_zps_[i];
+    tensors[i].scale = output_scales_[i];
+  }
+
+  if (!Decode(tensors, prep.pp, orig, dets, err)) return false;
   const auto t_end = Clock::now();
 
-  last_timings_.preprocess_ms = MsSince(t0, t_pre);
+  last_timings_.preprocess_ms = prep.letterbox_ms + MsSince(t0, t_pre);
   last_timings_.npu_ms = MsSince(t_pre, t_npu);
   last_timings_.output_ms = MsSince(t_npu, t_out);
   last_timings_.postprocess_ms = MsSince(t_out, t_end);
-  last_timings_.total_ms = MsSince(t0, t_end);
+  last_timings_.total_ms = last_timings_.preprocess_ms + last_timings_.npu_ms +
+                           last_timings_.output_ms + last_timings_.postprocess_ms;
   last_infer_ms_ = last_timings_.total_ms;
   return true;
+}
+
+bool YoloRKNN::Infer(const Image& img, std::vector<Detection>& dets, std::string* err) {
+  PreparedInput prep;
+  if (!Preprocess(img, prep, err)) return false;
+  return InferPrepared(prep, img, dets, err);
 }
 
 std::string YoloRKNN::DetectionLabel(const Detection& d) const {

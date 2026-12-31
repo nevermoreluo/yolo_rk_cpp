@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <string>
 #include <vector>
@@ -148,6 +149,17 @@ std::string RleEncodeMask(const std::vector<uint8_t>& mask, int w, int h) {
   }
   return out;
 }
+
+// One image decoded and letterboxed, produced on a worker thread so that
+// reading + preprocessing of frame N+1 overlaps NPU inference of frame N.
+struct LoadedFrame {
+  Image img;
+  std::string path;
+  PreparedInput prep;
+  double read_ms = 0.0;
+  bool ok = false;
+  std::string err;
+};
 
 int ImageIdFromPath(const std::string& path) {
   const std::string stem = fs::path(path).stem().string();
@@ -388,24 +400,43 @@ int main(int argc, char** argv) {
   }
 
   int failures = 0;
+  using Clock = std::chrono::steady_clock;
+
+  auto load_and_prep = [&](const std::string& path) -> LoadedFrame {
+    LoadedFrame f;
+    f.path = path;
+    const auto t0 = Clock::now();
+    if (!LoadImage(path, f.img, &f.err)) return f;
+    f.read_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    // Preprocess is context-free (no rknn state), safe to run off the main thread.
+    if (!model->Preprocess(f.img, f.prep, &f.err)) return f;
+    f.ok = true;
+    return f;
+  };
+
+  LoadedFrame cur = load_and_prep(image_paths[0]);
   for (size_t idx = 0; idx < image_paths.size(); ++idx) {
     const std::string& image_path = image_paths[idx];
-    using Clock = std::chrono::steady_clock;
-    Image img;
-    const auto read_t0 = Clock::now();
-    if (!LoadImage(image_path, img, &err)) {
-      std::fprintf(stderr, "[ERROR] %s\n", err.c_str());
+    // Overlap read+letterbox of the next image with the current NPU inference.
+    std::future<LoadedFrame> next;
+    if (idx + 1 < image_paths.size()) {
+      next = std::async(std::launch::async, load_and_prep, image_paths[idx + 1]);
+    }
+    if (!cur.ok) {
+      std::fprintf(stderr, "[ERROR] %s\n", cur.err.c_str());
       ++failures;
+      if (next.valid()) cur = next.get();
       continue;
     }
-    const double read_ms =
-        std::chrono::duration<double, std::milli>(Clock::now() - read_t0).count();
     std::vector<Detection> dets;
-    if (!model->Infer(img, dets, &err)) {
+    if (!model->InferPrepared(cur.prep, cur.img, dets, &err)) {
       std::fprintf(stderr, "[ERROR] %s: %s\n", image_path.c_str(), err.c_str());
       ++failures;
+      if (next.valid()) cur = next.get();
       continue;
     }
+    const double read_ms = cur.read_ms;
+    const Image& img = cur.img;
     const TimingBreakdown tm = model->LastTimings();
     double draw_ms = 0.0;
 
@@ -422,6 +453,7 @@ int main(int argc, char** argv) {
       if (!SaveImageJpg(out_path.string(), annotated, 92, &err)) {
         std::fprintf(stderr, "[ERROR] %s\n", err.c_str());
         ++failures;
+        if (next.valid()) cur = next.get();
         continue;
       }
       draw_ms = std::chrono::duration<double, std::milli>(Clock::now() - draw_t0).count();
@@ -463,6 +495,7 @@ int main(int argc, char** argv) {
     if (!quiet) {
       for (size_t i = 0; i < dets.size(); ++i) PrintDetection(dets[i], *model);
     }
+    if (next.valid()) cur = next.get();
   }
 
   return failures == 0 ? 0 : 1;
